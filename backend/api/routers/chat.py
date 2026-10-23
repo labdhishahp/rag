@@ -68,6 +68,7 @@ def chat(payload: ChatRequest, request: Request):
         top_k=payload.top_k,
         embedding_dimension=session.metadata.get("embedding_dimension"),
         debug=False,
+        document_title=session.metadata.get("document_title"),
     )
 
     # WHICH TASK, decided from the text alone and completely independent of

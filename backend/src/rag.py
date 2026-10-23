@@ -36,7 +36,7 @@ from context_builder import (
 )
 from llm import LLMClient
 from prompt_builder import REFUSAL_TEXT, build_rag_prompt
-from query_understanding import retrieval_config_for, understand
+from query_understanding import resolve_subject, retrieval_config_for, understand
 from retriever import Retriever
 
 # Exposed as a name for callers; the value itself lives in config.py.
@@ -71,8 +71,12 @@ class RAGSystem:
         neighbour_window: int | None = None,
         context_budget_chars: int | None = None,
         debug: bool = True,
+        document_title: str | None = None,
     ):
         self.retriever = retriever
+        # What the document is about, as recorded at indexing. Used only to
+        # resolve "her"/"the candidate" in retrieval queries (resolve_subject).
+        self.document_title = document_title
         self.llm = llm
         # None means "let the request decide" (query_understanding); a value
         # pins it (an explicit caller override).
@@ -129,6 +133,9 @@ class RAGSystem:
             if follow_up
             else question
         )
+        # "What is her email?" names no one; the document's chunks are embedded
+        # under its subject's name. Resolve the reference before searching.
+        retrieval_query = resolve_subject(retrieval_query, self.document_title)
         conversation_text = conversation.format_for_prompt() if (conversation and not conversation.is_empty) else None
 
         if self.debug:
@@ -146,7 +153,7 @@ class RAGSystem:
             # augmentation must never hide a match the bare message would have
             # found ("And in 2023?" matches the 2023 chunk on its own; glued to
             # the 2024 question it drifts to 2024).
-            raw_hits = self.retriever.retrieve(question, top_k=top_k)
+            raw_hits = self.retriever.retrieve(resolve_subject(question, self.document_title), top_k=top_k)
             chunks = _merge_hits(chunks, raw_hits, keep_secondary=2)
         best_similarity = chunks[0]["similarity"] if chunks else 0.0
         low_confidence = best_similarity < self.similarity_threshold
@@ -169,7 +176,7 @@ class RAGSystem:
             return self._result(
                 question, understanding, REFUSAL_TEXT, chunks, context,
                 best_similarity, low_confidence, llm_called=False, cited=[],
-                retrieval_query=retrieval_query,
+                retrieval_query=retrieval_query, was_follow_up=follow_up,
             )
 
         # Step 4: Generate from the assembled evidence (+ conversation for reference resolution).
@@ -188,7 +195,7 @@ class RAGSystem:
         result = self._result(
             question, understanding, answer, chunks, context,
             best_similarity, low_confidence, llm_called=True, cited=cited,
-            retrieval_query=retrieval_query,
+            retrieval_query=retrieval_query, was_follow_up=follow_up,
         )
         if self.debug:
             print("\n=== SOURCES ===")
@@ -211,13 +218,14 @@ class RAGSystem:
 
     def _result(self, question, understanding, answer, chunks, context,
                 best_similarity, low_confidence, llm_called, cited,
-                retrieval_query=None) -> dict:
+                retrieval_query=None, was_follow_up=None) -> dict:
         return build_result(
             question=question, understanding=understanding, answer=answer,
             context=context, llm=self.llm, chunks=chunks,
             best_similarity=best_similarity, low_confidence=low_confidence,
             llm_called=llm_called, cited=cited, retrieval_query=retrieval_query,
             embedding_dimension=self.embedding_dimension, task="answer",
+            was_follow_up=was_follow_up,
         )
 
 
@@ -236,6 +244,7 @@ def build_result(
     cited=(),
     retrieval_query=None,
     embedding_dimension=None,
+    was_follow_up: bool | None = None,
 ) -> dict:
     """
     The one result shape every task kind returns.
@@ -255,7 +264,11 @@ def build_result(
         "question": question,
         "task": task,
         "retrieval_query": retrieval_query or question,
-        "was_follow_up": (retrieval_query or question) != question,
+        # Passed explicitly where known: the retrieval query now also differs
+        # from the question when resolve_subject() names the document's
+        # subject, which is not a follow-up.
+        "was_follow_up": (was_follow_up if was_follow_up is not None
+                          else (retrieval_query or question) != question),
         "answer": answer,
         "depth": understanding.depth,
         "understanding": understanding,

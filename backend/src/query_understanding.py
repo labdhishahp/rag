@@ -127,6 +127,42 @@ class QueryUnderstanding:
         return f"{self.depth}" + (f" (+{', '.join(flags)})" if flags else "")
 
 
+# A question that refers to the document's subject without naming it: "What
+# is her email?", "what is candidates name?". Third-person singular pronouns
+# and role nouns only -- "they"/"their"/"it" also refer to plain plural or
+# inanimate nouns far too often to mean "the document's subject".
+_SUBJECT_REFERENCE = re.compile(
+    r"\b(she|her|hers|herself|he|him|his|himself"
+    r"|(the|this) (candidate|applicant|author|person|individual)"
+    r"|candidate'?s?|applicant'?s?)\b",
+    re.IGNORECASE,
+)
+
+
+def resolve_subject(query: str, subject: str | None) -> str:
+    """
+    Append the document's subject to a query that refers to it implicitly.
+
+    Retrieval only. Chunks of a title-v1 document are embedded under the
+    document's title (pipeline.embedding_inputs), and for a resume that title
+    IS the person. A query that says "her" carries none of that direction:
+    on a production resume, "what her email?" scored 0.217 against the chunk
+    holding the email -- below the 0.30 evidence floor, so it was refused
+    without the model ever seeing the answer. With the subject appended it
+    scores 0.590.
+
+    Deliberately narrow: a query that names its subject, or has no subject
+    reference, is returned unchanged -- so an off-topic question cannot be
+    lifted over the evidence floor by this. A question about the subject that
+    the document does not answer ("her expected salary") does now reach the
+    model, which refuses it from the evidence; that is the second line of
+    defence working as designed, not the gate failing.
+    """
+    if not subject or not _SUBJECT_REFERENCE.search(query) or subject.lower() in query.lower():
+        return query
+    return f"{query} ({subject})"
+
+
 def _any(patterns, text: str) -> list[str]:
     return [p for p in patterns if re.search(p, text, flags=re.IGNORECASE)]
 

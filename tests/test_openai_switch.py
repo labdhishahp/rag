@@ -225,3 +225,70 @@ def test_no_anthropic_references_in_source():
         if re.search(r"anthropic|claude-|ANTHROPIC_API_KEY", text, re.I):
             hits.append(str(path.relative_to(root)))
     assert hits == [], hits
+
+
+# ---------------------------------------------------------------- resume regression
+# Production bug (2026-10-23): on an uploaded resume, "what is candidates name?",
+# "what her email?" and "whats her education?" were all refused by the evidence
+# gate (best similarity 0.27-0.30 < floor 0.30) although the chunk holding all
+# three was retrieved. Chunks are embedded under the document title (the
+# person's name); a query saying "her" carries none of it. Fixed by resolving
+# subject references to the document title for retrieval (resolve_subject).
+sys.path.insert(0, os.path.join(REPO, "tests", "fixtures"))
+from make_resume import DEGREE, EMAIL, INSTITUTION, NAME, resume_pdf_bytes  # noqa: E402
+
+
+def _resume_session(client):
+    r = client.post("/api/documents", files={"file": ("fictional_resume.pdf", resume_pdf_bytes(), "application/pdf")})
+    assert r.status_code == 200, r.text
+    assert r.json()["document"]["document_title"] == NAME
+    return r.json()["session_id"]
+
+
+def test_resume_questions_as_typed_in_production(client):
+    sid = _resume_session(client)
+    s, a = ask(client, sid, "what is candidates name?")
+    assert s == 200 and not a["refused"] and NAME in a["answer"], a["answer"]
+    assert a["was_follow_up"] is False          # resolving "candidate" is not a follow-up
+    s, a = ask(client, sid, "what her email?")
+    assert s == 200 and not a["refused"] and EMAIL in a["answer"], a["answer"]
+    s, a = ask(client, sid, "whats her education?")
+    assert s == 200 and not a["refused"], a["answer"]
+    assert "Northfield" in a["answer"] or "Computer Engineering" in a["answer"], a["answer"]
+
+
+@pytest.mark.parametrize("q,expected", [
+    ("What is the candidate's name?", NAME),
+    ("What is her email?", EMAIL),
+    ("What is her education?", "Computer Engineering"),
+])
+def test_resume_questions_standalone(client, q, expected):
+    s, a = ask(client, _resume_session(client), q)
+    assert s == 200 and not a["refused"] and expected in a["answer"], a["answer"]
+    assert a["best_similarity"] >= 0.45     # clear of BOTH floors, not scraping past them
+
+
+def test_resume_unsupported_subject_question_refused_by_model(client):
+    s, a = ask(client, _resume_session(client), "What is her expected salary?")
+    assert s == 200 and a["refused"] and a["llm_called"], a["answer"]
+
+
+def test_resume_off_topic_still_refused_by_gate(client):
+    s, a = ask(client, _resume_session(client), "What is the capital of France?")
+    assert s == 200 and a["refused"] and not a["llm_called"]
+
+
+def test_resolve_subject_is_narrow():
+    from query_understanding import resolve_subject
+    assert resolve_subject("what her email?", "Jane Doe") == "what her email? (Jane Doe)"
+    assert resolve_subject("what is candidates name?", "Jane Doe").endswith("(Jane Doe)")
+    for unchanged in ("What is the capital of France?", "What was Acme's revenue?",
+                      "What are their products?", "Is there a deposit for it?",
+                      "What is the history of the company?", "Where does Jane Doe live?"):
+        assert resolve_subject(unchanged, "Jane Doe") == unchanged
+    assert resolve_subject("what her email?", None) == "what her email?"
+
+
+def test_openai_floors_unchanged():
+    from config import FLOORS_BY_PROVIDER
+    assert FLOORS_BY_PROVIDER["openai"] == (0.30, 0.45)
