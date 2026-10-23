@@ -23,7 +23,7 @@ import MessageBubble from "./MessageBubble";
 type BackendStatus = "checking" | "up" | "down";
 
 const PROVIDER_LABELS: Record<string, string> = {
-  anthropic: "Claude (Anthropic)",
+  openai: "GPT-5.5 (OpenAI)",
   gemini: "Gemini (Google)",
 };
 

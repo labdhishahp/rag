@@ -10,15 +10,19 @@ Why numbers?
   similar meaning -> vectors close together -> high similarity score.
 
 ------------------------------------------------------------------------------
-TWO PROVIDERS, AND WHY THE CHOICE IS PER DOCUMENT
+THREE PROVIDERS, AND WHY THE CHOICE IS PER DOCUMENT
 ------------------------------------------------------------------------------
+    openai        text-embedding-3-small.  1536-d.
+                  PRIMARY (EMBEDDING_PROVIDER). Chunks are embedded under their
+                  document's title -- see pipeline.embedding_inputs().
+
     huggingface   BAAI/bge-small-en-v1.5 over the HF inference API.  384-d.
-                  PRIMARY. Batches properly (32 texts -> 32 vectors), returns
-                  unit-normalized vectors, and is measurably faster than the
-                  alternative.
+                  The former primary. Kept so documents indexed with it remain
+                  queryable for as long as its credits last.
 
     gemini        gemini-embedding-001.  768-d.
-                  FALLBACK, used only when Hugging Face cannot be reached.
+                  FALLBACK (EMBEDDING_FALLBACK_PROVIDER; set it empty to make a
+                  primary failure an upload error instead).
 
 An embedding is only meaningful inside the vector space that produced it. A
 384-d BGE vector and a 768-d Gemini vector are not merely different lengths —
@@ -79,10 +83,12 @@ try:
 except ImportError:  # pragma: no cover
     pass
 
-PRIMARY_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "huggingface").strip().lower()
+# OpenAI by default: the project's chosen provider for new documents. Existing
+# documents are unaffected -- each is queried with the provider it records.
+PRIMARY_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "openai").strip().lower()
 FALLBACK_PROVIDER = os.getenv("EMBEDDING_FALLBACK_PROVIDER", "gemini").strip().lower()
 
-# --- Hugging Face (primary) -------------------------------------------------
+# --- Hugging Face (legacy documents) ---------------------------------------
 HF_MODEL = "BAAI/bge-small-en-v1.5"
 HF_DIMENSION = 384
 HF_URL = "https://router.huggingface.co/hf-inference/models/{model}/pipeline/feature-extraction"
@@ -95,6 +101,16 @@ HF_TIMEOUT = 60
 # the documented prefix gave identical recall and a slightly NARROWER gap
 # between absent and answerable scores, so it is deliberately left empty.
 HF_QUERY_PREFIX = ""
+
+# --- OpenAI -----------------------------------------------------------------
+OPENAI_EMBED_MODEL = "text-embedding-3-small"
+# The model's native width. NOT read from EMBEDDING_DIMENSION, which belongs to
+# Gemini: that one is a truncation knob, and truncating here would change the
+# coordinate system without changing the provider name recorded on a document.
+OPENAI_DIMENSION = 1536
+# The API accepts up to 2048 inputs per request; 128 keeps a request small
+# enough to retry cheaply while cutting round trips against a 400-chunk PDF.
+OPENAI_EMBED_BATCH_SIZE = 128
 
 # --- Gemini (fallback) ------------------------------------------------------
 GEMINI_MODEL = "gemini-embedding-001"
@@ -110,6 +126,13 @@ TASK_DOCUMENT = "RETRIEVAL_DOCUMENT"
 TASK_QUERY = "RETRIEVAL_QUERY"
 
 _recent: list[float] = []
+
+# A /health probe makes ONE attempt under this timeout. The retry loops below
+# exist so an upload survives a cold start or a brief 429; applied to a probe
+# they turn "the provider is failing" into a health check that hangs for
+# minutes while the instance keeps a thread busy retrying.
+PROBE_TIMEOUT = 8
+PROBE_TEXT = "health check"
 
 
 class EmbeddingError(Exception):
@@ -128,6 +151,7 @@ class HuggingFaceEmbeddings:
     """BAAI/bge-small-en-v1.5 through the Hugging Face inference API."""
 
     name = "huggingface"
+    input_format = "plain"
 
     def __init__(self, model: str = HF_MODEL, dimension: int = HF_DIMENSION):
         token = os.getenv("HF_TOKEN")
@@ -142,7 +166,7 @@ class HuggingFaceEmbeddings:
         self._token = token
         self.hard_floor, self.soft_floor = FLOORS_BY_PROVIDER[self.name]
 
-    def _post(self, texts: list[str]) -> list[list[float]]:
+    def _post(self, texts: list[str], attempts: int = 3, timeout: float = HF_TIMEOUT) -> list[list[float]]:
         payload = json.dumps({"inputs": texts}).encode()
         request = urllib.request.Request(
             self._url,
@@ -155,19 +179,19 @@ class HuggingFaceEmbeddings:
         )
         # A model that is not resident returns 503 with an estimated load time.
         # That is a cold start, not a failure, so it is worth one patient retry.
-        for attempt in range(3):
+        for attempt in range(attempts):
             try:
-                with urllib.request.urlopen(request, timeout=HF_TIMEOUT) as response:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
                     vectors = json.loads(response.read())
                 break
             except urllib.error.HTTPError as exc:
                 body = exc.read()[:200].decode(errors="replace")
-                if exc.code == 503 and attempt < 2:
+                if exc.code == 503 and attempt < attempts - 1:
                     time.sleep(5 * (attempt + 1))
                     continue
                 raise EmbeddingError(f"Hugging Face returned {exc.code}: {body}") from exc
             except Exception as exc:  # noqa: BLE001 - network/timeout
-                if attempt < 2:
+                if attempt < attempts - 1:
                     time.sleep(2 * (attempt + 1))
                     continue
                 raise EmbeddingError(f"Hugging Face request failed: {exc}") from exc
@@ -195,6 +219,10 @@ class HuggingFaceEmbeddings:
     def embed_query(self, question: str) -> np.ndarray:
         return self.embed_texts([HF_QUERY_PREFIX + question])[0]
 
+    def probe(self) -> None:
+        """One real call, no retries. Raises EmbeddingError if it fails."""
+        self._post([PROBE_TEXT], attempts=1, timeout=PROBE_TIMEOUT)
+
 
 # ---------------------------------------------------------------------- Gemini
 def _wait_for_quota(cost: int) -> None:
@@ -220,6 +248,7 @@ class GeminiEmbeddings:
     """gemini-embedding-001. Used only when Hugging Face is unavailable."""
 
     name = "gemini"
+    input_format = "plain"
 
     def __init__(self, model: str = GEMINI_MODEL, dimension: int = GEMINI_DIMENSION):
         from google import genai
@@ -236,13 +265,15 @@ class GeminiEmbeddings:
         self._types = types
         self.hard_floor, self.soft_floor = FLOORS_BY_PROVIDER[self.name]
 
-    def _batch(self, batch: list[str], task_type: str) -> list[list[float]]:
+    def _batch(self, batch: list[str], task_type: str,
+               attempts: int = GEMINI_MAX_RETRIES) -> list[list[float]]:
         config = self._types.EmbedContentConfig(
             task_type=task_type, output_dimensionality=self.dimension
         )
         delay = 2.0
-        for attempt in range(GEMINI_MAX_RETRIES):
-            _wait_for_quota(len(batch))  # each text spends one unit of quota
+        for attempt in range(attempts):
+            if attempts > 1:
+                _wait_for_quota(len(batch))  # each text spends one unit of quota
             try:
                 response = self._client.models.embed_content(
                     model=self.model_name, contents=batch, config=config
@@ -252,7 +283,7 @@ class GeminiEmbeddings:
                 message = str(exc)
                 low = message.lower()
                 retryable = "429" in low or "resource_exhausted" in low or "503" in low
-                if not retryable or attempt == GEMINI_MAX_RETRIES - 1:
+                if not retryable or attempt == attempts - 1:
                     raise EmbeddingError(f"Gemini embedding failed: {message[:200]}") from exc
                 time.sleep(_retry_delay(message) or delay)
                 delay *= 2
@@ -271,9 +302,128 @@ class GeminiEmbeddings:
     def embed_query(self, question: str) -> np.ndarray:
         return _normalize(np.asarray(self._batch([question], TASK_QUERY), dtype=np.float32))[0]
 
+    def probe(self) -> None:
+        """One real call, no retries and no local quota wait."""
+        self._batch([PROBE_TEXT], TASK_QUERY, attempts=1)
+
+
+# ---------------------------------------------------------------------- OpenAI
+class OpenAIEmbeddings:
+    """
+    text-embedding-3-small over the OpenAI API. 1536-d.
+
+    Three things worth knowing, all measured against the live API rather than
+    assumed:
+
+      1536-d native   Wider than Hugging Face (384) and Gemini (768). The width
+                      is NOT a tuning knob here: the API's `dimensions`
+                      parameter can shorten the vector, but a shortened vector
+                      is a different coordinate system under the same provider
+                      name, and the provider name is what a stored document
+                      records. So this stays at the native width.
+
+      near-unit norm  Returned vectors measure 1.000491 / 0.999855, not exactly
+                      1.0. Close enough to look normalized and far enough to
+                      skew a dot product, so _normalize is applied like
+                      everywhere else.
+
+      no task types   Unlike Gemini there is no RETRIEVAL_DOCUMENT /
+                      RETRIEVAL_QUERY distinction; documents and questions go
+                      through the same endpoint. Asymmetry, where it helps, is
+                      a property of the model rather than a request parameter.
+    """
+
+    name = "openai"
+    # Chunks are embedded under their document's title -- see
+    # embedding_inputs() in pipeline.py for what was measured and why. Part of
+    # the provider, not a global switch, so huggingface and gemini keep
+    # embedding exactly what their similarity floors were measured on.
+    input_format = "title-v1"
+
+    def __init__(self, model: str = OPENAI_EMBED_MODEL, dimension: int = OPENAI_DIMENSION):
+        try:
+            import openai
+        except ImportError as exc:
+            raise EmbeddingError(
+                "openai package is required. Install with: pip install openai"
+            ) from exc
+
+        key = os.getenv("OPENAI_API_KEY")
+        if not key:
+            raise EmbeddingError(
+                "OPENAI_API_KEY not found. Add it to .env (see .env.example) or set it "
+                "in the deployment environment."
+            )
+        self.model_name = model
+        self.dimension = dimension
+        self._openai = openai
+        self._client = openai.OpenAI(api_key=key)
+        self.hard_floor, self.soft_floor = FLOORS_BY_PROVIDER[self.name]
+
+    def _batch(self, batch: list[str], client=None) -> list[list[float]]:
+        o = self._openai
+        try:
+            response = (client or self._client).embeddings.create(model=self.model_name, input=batch)
+        except o.AuthenticationError as exc:
+            raise EmbeddingError(
+                "Invalid API key. Check OPENAI_API_KEY in your .env file."
+            ) from exc
+        except o.RateLimitError as exc:
+            # 429 covers two different failures; only one is fixed by waiting.
+            if getattr(exc, "code", None) == "insufficient_quota":
+                raise EmbeddingError(
+                    "The OpenAI account has no remaining credits (insufficient_quota)."
+                ) from exc
+            raise EmbeddingError(
+                "The OpenAI embedding rate limit was exceeded. Please wait and try again."
+            ) from exc
+        except o.APIStatusError as exc:
+            # Status and error code only. The SDK's message can echo a masked
+            # fragment of the key, and this text reaches logs and /health.
+            raise EmbeddingError(
+                f"OpenAI embedding failed: HTTP {exc.status_code} "
+                f"({getattr(exc, 'code', None) or type(exc).__name__})."
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - network / timeout / unexpected
+            raise EmbeddingError(f"OpenAI embedding failed: {type(exc).__name__}.") from exc
+
+        # The API documents that results come back in input order, but a
+        # truncated batch reaching the vector store would misalign every chunk
+        # after it, so order and count are both checked rather than trusted.
+        if len(response.data) != len(batch):
+            raise EmbeddingError(
+                f"Expected {len(batch)} embeddings, got {len(response.data)}."
+            )
+        return [d.embedding for d in sorted(response.data, key=lambda d: d.index)]
+
+    def embed_texts(self, texts: list[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dimension), dtype=np.float32)
+        out: list[list[float]] = []
+        for start in range(0, len(texts), OPENAI_EMBED_BATCH_SIZE):
+            out.extend(self._batch(texts[start : start + OPENAI_EMBED_BATCH_SIZE]))
+        return _normalize(np.asarray(out, dtype=np.float32))
+
+    def embed_query(self, question: str) -> np.ndarray:
+        return self.embed_texts([question])[0]
+
+    def probe(self) -> None:
+        """One real call: the SDK's own retries off, and a short timeout."""
+        self._batch([PROBE_TEXT], client=self._client.with_options(max_retries=0, timeout=PROBE_TIMEOUT))
+
 
 # ------------------------------------------------------------------- selection
-_BUILDERS = {"huggingface": HuggingFaceEmbeddings, "gemini": GeminiEmbeddings}
+_BUILDERS = {
+    "huggingface": HuggingFaceEmbeddings,
+    "gemini": GeminiEmbeddings,
+    "openai": OpenAIEmbeddings,
+}
+
+
+# The embedding providers that exist. Exported so /health probes exactly these
+# rather than keeping a second hand-maintained list that can drift from
+# _BUILDERS -- which is what it used to do.
+EMBEDDING_PROVIDERS = tuple(_BUILDERS)
 
 
 def create_provider(name: str):

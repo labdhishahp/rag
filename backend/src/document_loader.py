@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Union
 
 
+import fitz
+
 from pdf_layout import extract_pages
 
 # Target size for grouping DOCX paragraphs into pseudo-pages.
@@ -248,6 +250,88 @@ def load_text_from_bytes(file_bytes: bytes, filename: str) -> list[dict]:
         close_part()
 
     return pages
+
+
+TITLE_MAX_CHARS = 150
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        line = line.strip()
+        # Page numbers and stray marks are not titles ("1" opens rag_survey.pdf).
+        if len(line) >= 4 and not line.isdigit():
+            return line
+    return ""
+
+
+def _pdf_title(pdf_bytes: bytes) -> str:
+    """
+    The text set in a distinctly larger font on page 1, else the metadata
+    title, else page 1's first line.
+
+    Size before metadata because metadata is usually empty or wrong (four of
+    the five eval PDFs have none). A title that wraps -- "BERT: Pre-training of
+    Deep Bidirectional Transformers for / Language Understanding" -- shares one
+    font size, so every line at that size is joined.
+
+    Two cases the size rule must not misread, both found in the eval PDFs:
+      rotated text   arXiv stamps its id up the margin in a large font; only
+                     horizontal lines are considered.
+      one font size  a page typeset in a single size has no title BY SIZE --
+                     "largest" would be the whole page. When the largest size
+                     covers more than a few lines it is body text, and the
+                     first line is used instead.
+    """
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        if doc.page_count == 0:
+            return ""
+        lines: list[tuple[float, str]] = []
+        for block in doc[0].get_text("dict").get("blocks", []):
+            for line in block.get("lines", []):
+                if abs(line.get("dir", (1, 0))[1]) > 0.01:
+                    continue
+                text = "".join(span["text"] for span in line["spans"]).strip()
+                if len(text) >= 4 and not text.isdigit():
+                    lines.append((max(span["size"] for span in line["spans"]), text))
+        if lines:
+            biggest = max(size for size, _ in lines)
+            top = [text for size, text in lines if size >= biggest - 0.5]
+            if len(top) <= 3:
+                return " ".join(top)
+        meta = (doc.metadata or {}).get("title", "").strip()
+        return meta or (lines[0][1] if lines else "")
+
+
+def extract_title(file_bytes: bytes, filename: str) -> str:
+    """
+    A short name for what the document is ABOUT, for contextual embedding.
+
+    Chunks deep in a document rarely restate its subject: "Total revenue for
+    fiscal year 2024 was $127.4 million" never says whose revenue. A question
+    that names the subject ("Acme's revenue") then matches every chunk that
+    does say "Acme" better than the one that answers it. The title is what
+    carries the subject into each chunk's embedding (see pipeline.py).
+
+    Never raises: a document without a findable title falls back to its
+    filename, which is still better context than none.
+    """
+    stem = Path(filename).stem.replace("_", " ").replace("-", " ").strip()
+    ext = Path(filename).suffix.lower()
+    try:
+        if ext == ".pdf":
+            title = _pdf_title(file_bytes)
+        elif ext == ".docx":
+            from docx import Document
+
+            doc = Document(io.BytesIO(file_bytes))
+            title = (doc.core_properties.title or "").strip() or _first_line(
+                "\n".join(p.text for p in doc.paragraphs[:20])
+            )
+        else:
+            title = ""  # code and text files: the filename IS the best name
+    except Exception:  # noqa: BLE001 - a title is a hint, never a reason to fail
+        title = ""
+    return " ".join((title or stem).split())[:TITLE_MAX_CHARS]
 
 
 def load_document_from_bytes(file_bytes: bytes, filename: str) -> list[dict]:

@@ -16,13 +16,13 @@ Two modes, because the structural half needs no model:
 
     --provider none        (default) routing, evidence, coverage, isolation.
                            Zero LLM calls, so it can run on every change.
-    --provider anthropic|gemini
+    --provider openai|gemini
                            adds citation validity and groundedness, which need
                            a real answer.
 
 Usage:
     python eval/run_tasks.py
-    python eval/run_tasks.py --provider anthropic --tag post-fix
+    python eval/run_tasks.py --provider openai --tag post-fix
 """
 
 import argparse
@@ -266,7 +266,7 @@ def report(out):
 
     if out["provider"] == "none":
         print("\n  GROUNDEDNESS          not measured (structural mode uses a stub model;"
-              " run with --provider anthropic|gemini)")
+              " run with --provider openai|gemini)")
     g = [] if out["provider"] == "none" else [
         r["groundedness"] for r in rows if r.get("groundedness") == r.get("groundedness")]
     if g:
@@ -280,7 +280,7 @@ def report(out):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--provider", default="none", choices=["none", "anthropic", "gemini"])
+    ap.add_argument("--provider", default="none", choices=["none", "openai", "gemini"])
     ap.add_argument("--tag", default=None)
     args = ap.parse_args()
     report(evaluate(args.provider, args.tag or f"tasks-{args.provider}"))

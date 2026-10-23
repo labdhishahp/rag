@@ -32,6 +32,9 @@ if str(SRC_DIR) not in sys.path:
 from conversation import Conversation  # noqa: E402
 from document_loader import SUPPORTED_EXTENSIONS  # noqa: E402
 from embeddings import (  # noqa: E402
+    EMBEDDING_PROVIDERS,
+    FALLBACK_PROVIDER as EMBEDDING_FALLBACK,
+    PRIMARY_PROVIDER as EMBEDDING_PRIMARY,
     EmbeddingError,
     EmbeddingModel,
     create_provider,
@@ -48,6 +51,9 @@ from vector_store import VectorStore  # noqa: E402
 logger = logging.getLogger("rag_api")
 
 __all__ = [
+    "EMBEDDING_FALLBACK",
+    "EMBEDDING_PRIMARY",
+    "EMBEDDING_PROVIDERS",
     "LLM_PROVIDERS",
     "SUPPORTED_EXTENSIONS",
     "Conversation",

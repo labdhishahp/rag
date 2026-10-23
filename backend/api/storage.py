@@ -69,7 +69,7 @@ from typing import Optional
 
 import numpy as np
 
-from .rag_bridge import Conversation, Retriever, VectorStore
+from .rag_bridge import Conversation, EmbeddingError, Retriever, VectorStore
 
 logger = logging.getLogger("rag_api")
 
@@ -536,27 +536,46 @@ class RetrieverCache:
         self._cache: OrderedDict[str, Retriever] = OrderedDict()
 
     def get(self, document_id: str, embedding_model) -> Optional[Retriever]:
-        cached = self._cache.get(document_id)
+        # Keyed by provider as well as document: once a document is re-embedded
+        # with another provider, a warm instance must not keep serving the
+        # retriever it hydrated before -- that pairs the OLD vectors with the
+        # old provider, which is consistent but no longer the stored truth.
+        key = f"{document_id}:{getattr(embedding_model, 'name', '?')}"
+        cached = self._cache.get(key)
         if cached is not None:
-            self._cache.move_to_end(document_id)
+            self._cache.move_to_end(key)
             return cached
 
         chunks, vectors = self.storage.load_chunks(document_id)
         if not chunks or vectors is None:
             return None
 
+        # The provider was chosen from the document's recorded name, but the
+        # stored width is the ground truth. They disagree when a provider's
+        # output size was reconfigured after indexing (EMBEDDING_DIMENSION for
+        # Gemini), and a query vector of the wrong width must be refused here
+        # rather than fail as a numpy shape error -- or, at an equal width from
+        # a different model, rank chunks by meaningless scores.
+        if vectors.shape[1] != embedding_model.dimension:
+            raise EmbeddingError(
+                f"Document {document_id} stores {vectors.shape[1]}-d vectors but provider "
+                f"{getattr(embedding_model, 'name', '?')!r} produces "
+                f"{embedding_model.dimension}-d vectors."
+            )
+
         store = VectorStore(dimension=vectors.shape[1])
         store.add(vectors, chunks)
         retriever = Retriever(embedding_model, store)
 
-        self._cache[document_id] = retriever
-        self._cache.move_to_end(document_id)
+        self._cache[key] = retriever
+        self._cache.move_to_end(key)
         while len(self._cache) > self.capacity:
             self._cache.popitem(last=False)
         return retriever
 
     def invalidate(self, document_id: str) -> None:
-        self._cache.pop(document_id, None)
+        for key in [k for k in self._cache if k.startswith(f"{document_id}:")]:
+            self._cache.pop(key, None)
 
 
 def create_storage(database_url: Optional[str]) -> Storage:

@@ -44,6 +44,28 @@ _BRIEF_CUES = (
     # Short singular factoid ("Who is the CEO?"). Plural "what are the ..." asks
     # for a list, which needs the normal depth to come back complete.
     r"^(what|who|when|where|which) (is|was) [^,]{1,40}\?$",
+    # Quantity questions: "How long does standard shipping take?", "How much
+    # does express cost?". These were falling through to `normal`, whose
+    # instruction asks the model to add explanation — so a two-word answer came
+    # back as a paragraph restating the question's own condition.
+    #
+    # The bound is measured, not guessed: the motivating question
+    # "How long does standard shipping usually take after the order is
+    # dispatched?" is 75 characters, leaving a 67-character tail after
+    # "How long". A .{0,60} bound would silently not match it.
+    #
+    # [^?] rather than . so a multi-clause question cannot slip through on its
+    # final "?" — "How long does X take, and how does Y work ... ?" stays normal.
+    r"^how (long|much|many|often|far|old)\b[^?]{0,80}\?$",
+    # "When does the order ship?", "What does the policy cover?" — a short
+    # interrogative with an auxiliary verb. The middle word is optional so both
+    # "when does" and "how long does" shapes are covered.
+    #
+    # This deliberately also matches "How does compounding work?", which is NOT
+    # a factoid. It stays at normal depth anyway: understand() requires
+    # `brief_hits and not explain_hits`, and _EXPLAIN_CUES already owns
+    # "how does". The explain cue is the safety net, not this bound.
+    r"^(what|who|when|where|which|how) (\w+ )?(does|do|did|is|are|was|were)\b[^?]{0,70}\?$",
 )
 _DETAILED_CUES = (
     r"\bin[- ]detail\b", r"\bdetailed\b", r"\bthoroughly\b", r"\bcomprehensive(ly)?\b",

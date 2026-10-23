@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..config import settings
 from ..rag_bridge import (
+    EmbeddingError,
     LLMError,
     RAGSystem,
     compare_task,
@@ -27,7 +28,7 @@ class ChatRequest(BaseModel):
     # Which model answers. Literal gives allowlist validation for free: an
     # unknown name is a 422 from Pydantic before any client is constructed.
     # None means "use the server default" (LLM_PROVIDER).
-    provider: Optional[Literal["anthropic", "gemini"]] = None
+    provider: Optional[Literal["openai", "gemini"]] = None
     top_k: Optional[int] = Field(default=None, ge=1, le=20)
 
 
@@ -38,7 +39,10 @@ def chat(payload: ChatRequest, request: Request):
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
 
     state = request.app.state.rag_state
-    session = state.load_session(payload.session_id)
+    try:
+        session = state.load_session(payload.session_id)
+    except EmbeddingError as exc:
+        raise _embedding_unavailable(payload.session_id, exc) from exc
     if session is None:
         raise HTTPException(
             status_code=404,
@@ -80,6 +84,12 @@ def chat(payload: ChatRequest, request: Request):
                                   task.parts[0], task.parts[1], embedding_dimension=dims)
         else:
             result = rag.answer(question, session.conversation)
+    except EmbeddingError as exc:
+        # Before ValueError: the question has to be embedded by the provider
+        # that indexed this document, and when that provider is down (an
+        # exhausted credit balance, a revoked key) no other one may stand in.
+        raise _embedding_unavailable(payload.session_id, exc,
+                                     session.metadata.get("embedding_provider")) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except LLMError as exc:
@@ -96,6 +106,28 @@ def chat(payload: ChatRequest, request: Request):
     # half-written history for the next request to read back.
     state.save_turn(session)
     return serialize_answer_result(result)
+
+
+def _embedding_unavailable(session_id: str, exc: Exception,
+                           provider: Optional[str] = None) -> HTTPException:
+    """
+    A 503 naming the provider the document is tied to.
+
+    The provider's own message goes to the log only: it is upstream text, and
+    the user needs to know which provider to restore, not the raw response.
+    """
+    logger.error("Query embedding failed for session %s (provider=%s): %s",
+                 session_id, provider, exc)
+    name = f"the '{provider}'" if provider else "an"
+    return HTTPException(
+        status_code=503,
+        detail=(
+            f"This document was indexed with {name} embedding provider, which is "
+            "unavailable right now, so the question cannot be searched. Another provider "
+            "cannot be substituted for an existing document. Try again later, or upload "
+            "the document again to index it with a provider that is available."
+        ),
+    )
 
 
 @router.post("/api/sessions/{session_id}/reset", dependencies=[AUTH])

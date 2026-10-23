@@ -110,7 +110,7 @@ export function getChunks(sessionId: string): Promise<ChunksResponse> {
   return request<ChunksResponse>(`/documents/${sessionId}/chunks`);
 }
 
-/** All 384 values for one chunk — requested only when a reader expands it. */
+/** Every value for one chunk (384, 768 or 1536 by provider) — requested only when a reader expands it. */
 export function getChunkEmbedding(sessionId: string, chunkId: number): Promise<ChunkEmbedding> {
   return request<ChunkEmbedding>(`/documents/${sessionId}/chunks/${chunkId}/embedding`);
 }

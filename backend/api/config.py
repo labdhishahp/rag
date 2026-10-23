@@ -49,7 +49,7 @@ class Settings:
         self.max_upload_bytes = int(os.getenv("MAX_UPLOAD_BYTES", str(4 * 1024 * 1024)))
         # Used when a chat request does not name a provider. There is no
         # fallback: an unavailable provider is an error, not a substitution.
-        self.llm_provider = os.getenv("LLM_PROVIDER", "anthropic")
+        self.llm_provider = os.getenv("LLM_PROVIDER", "openai")
         # Unset -> in-memory storage (local dev and tests). Set -> Postgres.
         self.database_url = os.getenv("DATABASE_URL") or None
 

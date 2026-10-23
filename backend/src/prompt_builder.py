@@ -47,8 +47,9 @@ _DEPTH_INSTRUCTIONS = {
         "background, or examples unless the question cannot be answered without them."
     ),
     "normal": (
-        "Answer the question directly, then add the explanation needed to understand the "
-        "answer. Use the evidence's own definitions where they exist. Keep it focused."
+        "Answer the question directly. Add explanation ONLY where the direct answer would "
+        "not stand on its own — if it does stand alone, stop there. Use the evidence's own "
+        "definitions where they exist. Keep it focused."
     ),
     "detailed": (
         "The user wants a DETAILED explanation. Use ALL relevant evidence provided. If the "
@@ -168,7 +169,7 @@ ANSWER:"""
 
 
 _CONVERSATION_RULE = (
-    "7. The CONVERSATION SO FAR is there so you can resolve references like \"it\", \"that\" or "
+    "8. The CONVERSATION SO FAR is there so you can resolve references like \"it\", \"that\" or "
     "\"the previous one\" in the user's latest message. It is NOT evidence: never cite it and "
     "never treat something the assistant said earlier as a fact from the documents."
 )
@@ -212,7 +213,8 @@ Rules:
 3. Never invent or guess numbers, names, dates, formulas, or facts. If a detail is not in the evidence, leave it out rather than approximate it.
 4. Cite your sources inline using the passage labels, e.g. "...compounded monthly [S2]." Cite the passage a fact actually came from. Use only labels that appear below.
 5. Passages marked (matched) are the ones retrieval matched to the question; passages marked (surrounding context) are their neighbours in the document, included because they often hold the definitions or examples that go with a match.
-6. Do not describe the passages or narrate what you are doing ("the context says..."). Just answer, with citations.{conversation_rule}
+6. Do not describe the passages or narrate what you are doing ("the context says..."). Just answer, with citations.
+7. Answer only what was asked. Related material in the evidence that the question did not ask about stays out, however relevant it looks.{conversation_rule}
 
 Answer style: {depth_instruction}
 {example_note}{confidence_note}{conversation_block}

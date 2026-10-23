@@ -62,6 +62,10 @@ async def upload_document(request: Request, file: UploadFile = File(...)):
             data, filename=filename, embedding_model=embedder,
         )
     except DocumentProcessingError as exc:
+        # The detail is deliberately generic, so the cause has to reach the log
+        # or nowhere: without this, an embedding provider's "402 no remaining
+        # credits" left no trace in the deployment logs at all.
+        logger.error("Indexing failed for %s: %s (cause: %r)", filename, exc, exc.__cause__)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception:
         logger.exception("Unexpected document processing error for %s", filename)

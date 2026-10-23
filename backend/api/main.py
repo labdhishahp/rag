@@ -12,6 +12,7 @@ session_id instead of a browser's session_state.
 
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -21,7 +22,33 @@ from .config import settings
 from .rag_bridge import AppState
 from .routers import chat, documents, health
 
+class _RedactingFormatter(logging.Formatter):
+    """
+    Masks credential-shaped strings in every formatted record, tracebacks
+    included. Provider SDKs put request details into exception messages (an
+    OpenAI 401 echoes a masked fragment of the key; libpq can include a whole
+    connection string), and logger.exception prints those verbatim.
+    """
+
+    _PATTERNS = (
+        re.compile(r"\bsk-[A-Za-z0-9_\-*]{8,}"),           # OpenAI-style keys (sk-...)
+        re.compile(r"\bhf_[A-Za-z0-9]{8,}"),                # Hugging Face tokens
+        re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"),          # Google API keys
+        re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.I),
+        re.compile(r"(postgres(?:ql)?://[^:/\s]+:)[^@\s]+(@)"),
+    )
+
+    def format(self, record: logging.LogRecord) -> str:
+        text = super().format(record)
+        for pattern in self._PATTERNS:
+            text = pattern.sub(lambda m: (m.group(1) if m.groups() else "") + "<redacted>"
+                               + (m.group(2) if m.lastindex and m.lastindex >= 2 else ""), text)
+        return text
+
+
 logging.basicConfig(level=logging.INFO)
+for _handler in logging.getLogger().handlers:
+    _handler.setFormatter(_RedactingFormatter(logging.BASIC_FORMAT))
 logger = logging.getLogger("rag_api")
 
 

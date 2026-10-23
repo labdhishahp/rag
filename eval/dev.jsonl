@@ -1,0 +1,33 @@
+{"id": "da01", "doc": "data/sample.pdf", "question": "Where is Acme headquartered?", "gold": ["headquartered in Austin, Texas"], "answerable": true, "type": "direct", "facts": ["Austin"]}
+{"id": "da02", "doc": "data/sample.pdf", "question": "How many paying customers did Acme have in 2024?", "gold": ["42,000 paying customers"], "answerable": true, "type": "factoid", "facts": ["42,000"]}
+{"id": "da03", "doc": "data/sample.pdf", "question": "What was Acme's net income for the year?", "gold": ["Net income was $14.2 million"], "answerable": true, "type": "factoid", "facts": ["14.2"]}
+{"id": "da04", "doc": "data/sample.pdf", "question": "What was revenue in 2023?", "gold": ["In 2023, revenue was $104.3 million"], "answerable": true, "type": "factoid", "facts": ["104.3"]}
+{"id": "da05", "doc": "data/sample.pdf", "question": "Who runs the company as chief executive?", "gold": ["Maria Chen"], "answerable": true, "type": "direct", "facts": ["Maria Chen"]}
+{"id": "da06", "doc": "data/sample.pdf", "question": "How many people does Acme employ?", "gold": ["1,240 people"], "answerable": true, "type": "factoid", "facts": ["1,240"]}
+{"id": "da07", "doc": "data/sample.pdf", "question": "What growth does management forecast for next year?", "gold": ["revenue growth of 15"], "answerable": true, "type": "direct", "facts": ["15"]}
+{"id": "da08", "doc": "data/sample.pdf", "question": "What are Acme's environmental commitments?", "gold": ["carbon-neutral cloud operations"], "answerable": true, "type": "direct", "facts": ["carbon-neutral"]}
+{"id": "da09", "doc": "data/sample.pdf", "question": "What is Acme's dividend policy?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "da10", "doc": "data/sample.pdf", "question": "How many patents does Acme hold?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "df01", "doc": "data/formula_sample.pdf", "question": "What is the formula for simple interest?", "gold": ["I = P * r * t"], "answerable": true, "type": "direct", "facts": ["I = P * r * t"]}
+{"id": "df02", "doc": "data/formula_sample.pdf", "question": "Why does a higher discount rate lower present value?", "gold": ["A higher discount rate produces a lower present value"], "answerable": true, "type": "explain", "facts": ["discount"]}
+{"id": "df03", "doc": "data/formula_sample.pdf", "question": "What is systematic risk?", "gold": ["Systematic risk affects all assets"], "answerable": true, "type": "direct", "facts": ["all assets"]}
+{"id": "df04", "doc": "data/formula_sample.pdf", "question": "Which topics does the handbook cover?", "gold": ["Chapters cover interest calculations"], "answerable": true, "type": "direct", "facts": ["amortisation"]}
+{"id": "df05", "doc": "data/formula_sample.pdf", "question": "How is income tax calculated on interest earnings?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "db01", "doc": "data/real/bert.pdf", "question": "What percentage of tokens are masked during pre-training?", "gold": ["we mask 15% of all WordPiece tokens"], "answerable": true, "type": "factoid", "facts": ["15%"]}
+{"id": "db02", "doc": "data/real/bert.pdf", "question": "What batch size was BERT pre-trained with?", "gold": ["batch size of 256 sequences"], "answerable": true, "type": "factoid", "facts": ["256"]}
+{"id": "db03", "doc": "data/real/bert.pdf", "question": "What data was GPT trained on compared with BERT?", "gold": ["GPT is trained on the BooksCorpus"], "answerable": true, "type": "comparison", "facts": ["BooksCorpus"]}
+{"id": "db04", "doc": "data/real/bert.pdf", "question": "What is the [CLS] token used for?", "gold": ["[CLS] is a special symbol"], "answerable": true, "type": "direct", "facts": ["[CLS]"]}
+{"id": "db05", "doc": "data/real/bert.pdf", "question": "How does BERT process image inputs?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "dn01", "doc": "data/real/nist_sp800-207.pdf", "question": "What does zero trust assume about the internal network?", "gold": ["ZTA assumes that network location does not infer"], "answerable": true, "type": "direct", "facts": ["network location"]}
+{"id": "dn02", "doc": "data/real/nist_sp800-207.pdf", "question": "Which business processes should an agency inventory first?", "gold": ["identify and rank the business processes"], "answerable": true, "type": "direct", "facts": ["business processes"]}
+{"id": "dn03", "doc": "data/real/nist_sp800-207.pdf", "question": "What must enterprise architects consider when using several cloud providers?", "gold": ["aware of the how to implement their enterprise ZTA with each cloud provider"], "answerable": true, "type": "direct", "facts": ["cloud provider"]}
+{"id": "dn04", "doc": "data/real/nist_sp800-207.pdf", "question": "What is NIST's annual budget?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "ds01", "doc": "data/real/rag_survey.pdf", "question": "What is hybrid retrieval?", "gold": ["Hybrid retrieval strategies integrate keyword, semantic, and vector searches"], "answerable": true, "type": "direct", "facts": ["keyword"]}
+{"id": "ds02", "doc": "data/real/rag_survey.pdf", "question": "What are hypothetical document embeddings?", "gold": ["hypothetical document embeddings (HyDE)"], "answerable": true, "type": "direct", "facts": ["HyDE"]}
+{"id": "ds03", "doc": "data/real/rag_survey.pdf", "question": "What is recursive retrieval?", "gold": ["Recursive Retrieval aims to enhance the search experience"], "answerable": true, "type": "direct", "facts": ["feedback loop"]}
+{"id": "ds04", "doc": "data/real/rag_survey.pdf", "question": "Why is passing every retrieved document straight to the LLM a problem?", "gold": ["information overload"], "answerable": true, "type": "explain", "facts": ["overload"]}
+{"id": "ds05", "doc": "data/real/rag_survey.pdf", "question": "How does Advanced RAG improve its indexing?", "gold": ["sliding window approach, fine-grained segmentation"], "answerable": true, "type": "direct", "facts": ["sliding window"]}
+{"id": "ds06", "doc": "data/real/rag_survey.pdf", "question": "How much did it cost to train GPT-4?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "do01", "doc": "data/sample.pdf", "question": "What will the weather be in Paris tomorrow?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "do02", "doc": "data/real/bert.pdf", "question": "Who won the 2018 FIFA World Cup?", "gold": [], "answerable": false, "type": "absent", "facts": []}
+{"id": "do03", "doc": "data/real/nist_sp800-207.pdf", "question": "How do I bake sourdough bread?", "gold": [], "answerable": false, "type": "absent", "facts": []}

@@ -3,7 +3,7 @@ LLM module — isolated, replaceable text generation.
 
 Two providers, and the CALLER chooses which one answers:
 
-    anthropic   claude-opus-5 via the official anthropic SDK
+    openai      gpt-5.5 via the official openai SDK
     gemini      gemini-3.5-flash-lite via google-genai
 
 Why isolate the LLM?
@@ -70,14 +70,15 @@ MODEL_FALLBACKS = [
     "gemini-3.1-flash-lite",
 ]
 
-# --- Anthropic (primary) ---------------------------------------------------
-# Pinned for the same reason the Gemini model is: a moving alias would change
-# answers between runs and make it impossible to tell whether a retrieval change
-# helped or the model did.
-ANTHROPIC_MODEL = "claude-opus-5"
+# --- OpenAI (primary) ------------------------------------------------------
+# Pinned to a dated id, not "gpt-5.5" or a "-chat-latest" alias, for the same
+# reason the Gemini model is pinned: a moving alias would change answers between
+# runs and make it impossible to tell whether a retrieval change helped or the
+# model did. Chosen from models.list() for this key rather than assumed.
+OPENAI_MODEL = "gpt-5.5-2026-04-23"
 # A ceiling, not a target — answers here are short. Sized to stay well inside
 # the SDK's default HTTP timeout on a non-streaming request.
-ANTHROPIC_MAX_TOKENS = 16000
+OPENAI_MAX_TOKENS = 16000
 
 
 def _get_api_key() -> str:
@@ -142,6 +143,16 @@ class LLMClient(ABC):
         )
         return self.generate(prompt)
 
+    def probe(self) -> None:
+        """
+        Cheaply confirm the provider accepts this key for this model. Raises
+        LLMError if not. Used by /health, which must report a provider that
+        will fail rather than one that merely has a key configured.
+
+        A metadata lookup, not a generation: it costs nothing, so the check can
+        run without spending the quota it is checking.
+        """
+
 
 class GeminiClient(LLMClient):
     """Google Gemini API implementation using the official google-genai SDK."""
@@ -169,6 +180,12 @@ class GeminiClient(LLMClient):
         self._errors = errors
         # Models still worth trying after the active one runs out for the day.
         self._fallbacks = [m for m in MODEL_FALLBACKS if m != model]
+
+    def probe(self) -> None:
+        try:
+            self._client.models.get(model=self.active_model)
+        except Exception as exc:  # noqa: BLE001 - reported on /health, never raised further
+            raise LLMError(f"Gemini model lookup failed ({type(exc).__name__}).") from exc
 
     def generate(self, prompt: str) -> str:
         try:
@@ -229,9 +246,9 @@ class GeminiClient(LLMClient):
             ) from exc
 
 
-class AnthropicClient(LLMClient):
+class OpenAIClient(LLMClient):
     """
-    Anthropic Claude. PRIMARY provider.
+    OpenAI. PRIMARY provider.
 
     Why primary: generation here is grounded extraction under strict rules —
     cite the passage a fact came from, refuse when the evidence does not
@@ -239,89 +256,119 @@ class AnthropicClient(LLMClient):
     the free-tier cliff that makes Gemini switch models mid-session (see
     MODEL_FALLBACKS above), which is what made answers unattributable.
 
-    Two differences from the Gemini client, both required rather than stylistic:
+    Three differences from the Gemini client, all required rather than
+    stylistic. The first two were measured against the live API, not assumed:
 
-      no temperature   Claude Opus 5 rejects temperature/top_p/top_k with a 400.
-                       Determinism is instead a property of the prompt, which
-                       already pins the answer to the evidence block.
+      max_completion_tokens   This model rejects `max_tokens` with a 400
+                              ("Unsupported parameter"). The newer field name
+                              is required.
 
-      stop_reason      A response can come back with stop_reason "refusal" and
-                       no text. Checked before reading content, so a refusal
-                       surfaces as a clear LLMError rather than an IndexError.
+      no temperature          It rejects temperature=0.2 with a 400 ("Only the
+                              default (1) value is supported"). Determinism is
+                              instead a property of the prompt, which already
+                              pins the answer to the evidence block.
 
-    Anthropic does NOT offer an embedding model, so this changes generation
-    only. Embeddings stay on Hugging Face with the Gemini fallback.
+      refusal                 A response can come back with `message.refusal`
+                              set and no content. Checked before reading the
+                              text, so a refusal surfaces as a clear LLMError
+                              rather than an empty answer.
+
+    This client is generation only. OpenAI embeddings are a separate,
+    opt-in provider (EMBEDDING_PROVIDER=openai, see embeddings.py) and share
+    nothing with this class but the API key.
     """
 
-    name = "anthropic"
+    name = "openai"
 
-    def __init__(self, model: str = ANTHROPIC_MODEL, api_key: Optional[str] = None):
+    def __init__(self, model: str = OPENAI_MODEL, api_key: Optional[str] = None):
         try:
-            import anthropic
+            import openai
         except ImportError as exc:
             raise ImportError(
-                "anthropic package is required. Install with: pip install anthropic"
+                "openai package is required. Install with: pip install openai"
             ) from exc
 
-        key = api_key or os.getenv("ANTHROPIC_API_KEY")
+        key = api_key or os.getenv("OPENAI_API_KEY")
         if not key:
             raise ValueError(
-                "ANTHROPIC_API_KEY not found. Copy .env.example to .env and set your API key."
+                "OPENAI_API_KEY not found. Copy .env.example to .env and set your API key."
             )
         self.model = model
         self.active_model = model
-        self._anthropic = anthropic
-        self._client = anthropic.Anthropic(api_key=key)
+        self._openai = openai
+        self._client = openai.OpenAI(api_key=key)
+
+    def probe(self) -> None:
+        # Confirms the key is valid and this model is visible to it. It cannot
+        # see an empty credit balance -- the embedding probe on /health does,
+        # since one key and one billing account serve both.
+        try:
+            self._client.with_options(max_retries=0, timeout=8).models.retrieve(self.active_model)
+        except self._openai.AuthenticationError as exc:
+            raise LLMError("OpenAI rejected the API key (401).") from exc
+        except self._openai.NotFoundError as exc:
+            raise LLMError(f"The model '{self.active_model}' is not available to this API key.") from exc
+        except Exception as exc:  # noqa: BLE001 - reported on /health, never raised further
+            raise LLMError(f"OpenAI model lookup failed ({type(exc).__name__}).") from exc
 
     def generate(self, prompt: str) -> str:
-        a = self._anthropic
+        o = self._openai
         try:
-            response = self._client.messages.create(
+            response = self._client.chat.completions.create(
                 model=self.active_model,
-                max_tokens=ANTHROPIC_MAX_TOKENS,
+                max_completion_tokens=OPENAI_MAX_TOKENS,
                 messages=[{"role": "user", "content": prompt}],
             )
         # Most specific first: the 4xx classes below all subclass APIStatusError,
         # and APITimeoutError subclasses APIConnectionError.
-        except a.AuthenticationError as exc:
-            logger.exception("Anthropic authentication error")
+        except o.AuthenticationError as exc:
+            logger.exception("OpenAI authentication error")
             raise LLMError(
-                "Invalid API key. Check ANTHROPIC_API_KEY in your .env file."
+                "Invalid API key. Check OPENAI_API_KEY in your .env file."
             ) from exc
-        except a.NotFoundError as exc:
-            logger.exception("Anthropic model not found")
+        except o.NotFoundError as exc:
+            logger.exception("OpenAI model not found")
             raise LLMError(
                 f"The model '{self.active_model}' is not available to this API key."
             ) from exc
-        except a.RateLimitError as exc:
-            logger.exception("Anthropic rate limit")
+        except o.RateLimitError as exc:
+            # Same status (429), different problem: an account with no credit
+            # left reports "insufficient_quota", and waiting will not fix it.
+            if getattr(exc, "code", None) == "insufficient_quota":
+                logger.error("OpenAI account has no remaining quota")
+                raise LLMError(
+                    "The OpenAI account has no remaining credits. Add billing credit "
+                    "to the account that owns OPENAI_API_KEY."
+                ) from exc
+            logger.exception("OpenAI rate limit")
             raise LLMError(
-                "The Anthropic API rate limit was exceeded. Please wait and try again."
+                "The OpenAI API rate limit was exceeded. Please wait and try again."
             ) from exc
-        except a.APIStatusError as exc:
-            logger.exception("Anthropic API error")
+        except o.APIStatusError as exc:
+            logger.exception("OpenAI API error")
             raise LLMError(
-                "The Anthropic API returned an error. See terminal logs for details."
+                "The OpenAI API returned an error. See terminal logs for details."
             ) from exc
-        except a.APIConnectionError as exc:
-            logger.exception("Anthropic connection error")
+        except o.APIConnectionError as exc:
+            logger.exception("OpenAI connection error")
             raise LLMError(
-                "Could not reach the Anthropic API. Please try again later."
+                "Could not reach the OpenAI API. Please try again later."
             ) from exc
         except Exception as exc:  # noqa: BLE001 - mirrors GeminiClient's last resort
-            logger.exception("Unexpected Anthropic LLM error")
+            logger.exception("Unexpected OpenAI LLM error")
             raise LLMError(
                 "An unexpected error occurred while calling the LLM. "
                 "See terminal logs for details."
             ) from exc
 
-        if getattr(response, "stop_reason", None) == "refusal":
+        if not response.choices:
+            raise LLMError("The LLM returned an empty response.")
+        message = response.choices[0].message
+
+        if getattr(message, "refusal", None):
             raise LLMError("The model declined to answer this request.")
 
-        # content is a list of blocks; only the text ones carry the answer.
-        text = "".join(
-            block.text for block in response.content if block.type == "text"
-        ).strip()
+        text = (message.content or "").strip()
         if not text:
             raise LLMError("The LLM returned an empty response.")
         return text
@@ -329,12 +376,12 @@ class AnthropicClient(LLMClient):
 
 # The providers a caller may choose from. The API validates against this list,
 # so an unknown name is rejected before any client is constructed.
-LLM_PROVIDERS = ("anthropic", "gemini")
+LLM_PROVIDERS = ("openai", "gemini")
 
 # The provider used when a request does not name one.
-DEFAULT_LLM_PROVIDER = os.getenv("LLM_PROVIDER", "anthropic").strip().lower()
+DEFAULT_LLM_PROVIDER = os.getenv("LLM_PROVIDER", "openai").strip().lower()
 
-_LLM_BUILDERS = {"anthropic": AnthropicClient, "gemini": GeminiClient}
+_LLM_BUILDERS = {"openai": OpenAIClient, "gemini": GeminiClient}
 
 
 def create_llm(provider: str = DEFAULT_LLM_PROVIDER) -> LLMClient:

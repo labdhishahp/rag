@@ -20,7 +20,7 @@ absent) in eval/gold.jsonl, record the best-hit similarity for each question
 and put the hard floor in the gap between the two groups.
 Reproduce with: ./.venv/bin/python eval/run_retrieval.py --provider <name>
 
-  BAAI/bge-small-en-v1.5 @384  (huggingface, PRIMARY)
+  BAAI/bge-small-en-v1.5 @384  (huggingface, former primary)
       absent        0.415  0.419  0.452  0.506  | 0.758 (a05)
       answerable    0.622 (min) ................. 0.917 (max)
       gap (0.506, 0.622)  ->  hard 0.55,  soft 0.65
@@ -29,6 +29,23 @@ Reproduce with: ./.venv/bin/python eval/run_retrieval.py --provider <name>
       absent        0.504  0.507  0.524  0.535  | 0.691 (a05)
       answerable    0.657 (min) ................. 0.834 (max)
       gap (0.535, 0.657)  ->  hard 0.60,  soft 0.70
+
+  text-embedding-3-small @1536  (openai)
+      absent        0.061  0.104  0.142  0.151  | 0.629 (a05)
+      answerable    0.402 (min) ................. 0.800 (max)
+      gap (0.151, 0.402)  ->  hard 0.30,  soft 0.45
+
+    Measured on the 32-question set (27 answerable, 5 absent), so these
+    counts do not match the 28-question runs above. The SHAPE is what the
+    floors depend on, and it is the same shape: four absent questions far
+    below every answerable one, plus a05.
+
+    Note how much lower these numbers are. That is the model's scale, not a
+    weaker result -- its gap (0.251 wide) is TWICE huggingface's (0.116), so
+    the separation is cleaner here even though every individual score reads
+    worse. This is precisely why the floors cannot be shared between
+    providers, and why a threshold must never be carried across a model
+    change by eye.
 
 In BOTH models four of five absent questions sit clearly below every answerable
 one, and the fifth (a05 — "Acme's stock price" asked of Acme's financial
@@ -46,6 +63,7 @@ against the gold set. Do not interpolate.
 FLOORS_BY_PROVIDER = {
     "huggingface": (0.55, 0.65),
     "gemini": (0.60, 0.70),
+    "openai": (0.30, 0.45),
 }
 
 # Defaults for callers that have no document in hand (a bare Retriever in a

@@ -22,7 +22,7 @@ export interface UploadResponse {
 }
 
 /** The models a request may choose between. Mirrors ChatRequest.provider. */
-export type LlmProvider = "anthropic" | "gemini";
+export type LlmProvider = "openai" | "gemini";
 
 export type EvidenceLevel = "none" | "weak" | "ok";
 export type AnswerDepth = "brief" | "normal" | "detailed";
@@ -73,21 +73,28 @@ export interface ChatResponse {
 }
 
 export interface EmbeddingProviderHealth {
+  /** Configured AND answered a live probe (cached server-side for a few minutes). */
   available: boolean;
+  /** A key is present. True with available=false means it is set but failing. */
+  configured?: boolean;
   model?: string;
   dimension?: number;
   error?: string;
 }
 
 export interface LlmProviderHealth {
+  /** Configured AND accepted by the provider on a live probe. */
   available: boolean;
+  configured?: boolean;
   error?: string;
 }
 
 export interface HealthResponse {
-  /** "ok" only when storage AND at least one embedding provider are reachable. */
+  /** "ok" only when storage, the primary embedding provider and the default
+   *  LLM all passed a live check. */
   status: "ok" | "degraded";
   embedding_primary: string;
+  embedding_fallback?: string | null;
   embedding_providers: Record<string, EmbeddingProviderHealth>;
   /** Per provider, so the UI offers only what will actually answer. */
   llm_providers: Record<string, LlmProviderHealth>;
