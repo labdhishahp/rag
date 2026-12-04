@@ -16,7 +16,7 @@ export default function SourcesPanel({ result }: { result: ChatResponse }) {
   return (
     <div className="sources-panel">
       <button type="button" className="disclosure" onClick={() => setOpen((v) => !v)}>
-        {open ? "▾" : "▸"} Sources and retrieval details
+        {open ? "▾" : "▸"} Retrieval details
       </button>
       {open && (
         <div className="disclosure-body">
@@ -48,6 +48,11 @@ export default function SourcesPanel({ result }: { result: ChatResponse }) {
                 Task: <code>{result.task}</code> · request read as: <code>{result.depth}</code>
                 {result.wants_example ? " · asked for an example" : ""}
               </li>
+              {result.corrected_query && (
+                <li>
+                  Nothing matched as typed; searched with corrected spelling: <em>{result.corrected_query}</em>
+                </li>
+              )}
               {result.was_follow_up && (
                 <li>
                   Follow-up detected. Retrieval searched for: <em>{result.retrieval_query}</em>
@@ -62,6 +67,17 @@ export default function SourcesPanel({ result }: { result: ChatResponse }) {
                     · dropped for budget: <code>{JSON.stringify(result.dropped_chunk_ids)}</code>
                   </>
                 )}
+              </li>
+              <li>
+                Confidence:{" "}
+                {result.refused ? (
+                  "none (no passage matched closely enough)"
+                ) : result.low_confidence ? (
+                  <strong className="confidence-low">low</strong>
+                ) : (
+                  "normal"
+                )}
+                {result.low_confidence && !result.refused && " (the closest passages only partly match the question)"}
               </li>
               <li>
                 Evidence level: <code>{result.evidence_level}</code> (best similarity{" "}

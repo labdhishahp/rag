@@ -47,6 +47,8 @@ export interface ChatResponse {
   task: AnswerTask;
   retrieval_query: string;
   was_follow_up: boolean;
+  /** Set when nothing matched and a spelling-corrected search was used instead. */
+  corrected_query?: string | null;
   answer: string;
   depth: AnswerDepth;
   wants_example: boolean;
@@ -108,6 +110,31 @@ export interface HealthResponse {
   storage_error: string | null;
 }
 
+/** A fresh session on the same document ("New conversation"). Same shape as an upload. */
+export type NewConversationResponse = UploadResponse;
+
+/** One stored turn, as GET /api/sessions/{id}/turns returns it. */
+export interface HistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+  sources: string[];
+  retrieval_query: string | null;
+}
+
+/** A session reopened from the server: its document and conversation. */
+export interface SessionHistoryResponse {
+  session_id: string;
+  document: DocumentMetadata;
+  turns: HistoryTurn[];
+}
+
+/** A session this browser has opened, remembered so it can be reopened. */
+export interface RecentSession {
+  session_id: string;
+  filename: string;
+  opened_at: string;
+}
+
 // One entry in the on-screen conversation. Kept client-side only — the
 // backend's Conversation object is the one that matters for retrieval; this
 // is purely for rendering the transcript.
@@ -116,6 +143,8 @@ export interface ChatMessage {
   role: "user" | "assistant" | "error";
   content: string;
   result?: ChatResponse;
+  /** A reopened answer's source lines (in [S#] order); live answers use `result`. */
+  sources?: string[];
 }
 
 // ---- RAG inspection --------------------------------------------------------
