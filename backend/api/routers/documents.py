@@ -25,6 +25,11 @@ router = APIRouter(tags=["documents"])
 # type the pipeline can actually read.
 ALLOWED_EXTENSIONS = SUPPORTED_EXTENSIONS
 
+# Rendered from the same set, so the rejection message cannot drift from what
+# the pipeline actually reads. It used to say "Upload a PDF or DOCX document",
+# which told someone uploading a .py file -- a supported type -- to go away.
+_SUPPORTED_LIST = ", ".join(sorted(ALLOWED_EXTENSIONS))
+
 
 @router.post("/api/documents", dependencies=[AUTH, UPLOAD_LIMIT])
 async def upload_document(request: Request, file: UploadFile = File(...)):
@@ -33,7 +38,10 @@ async def upload_document(request: Request, file: UploadFile = File(...)):
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type '{extension or '(none)'}'. Upload a PDF or DOCX document.",
+            detail=(
+                f"Unsupported file type '{extension or '(none)'}'. "
+                f"Supported types: {_SUPPORTED_LIST}."
+            ),
         )
 
     data = await file.read()

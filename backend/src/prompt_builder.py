@@ -73,7 +73,7 @@ _WEAK_EVIDENCE_NOTE = (
 
 
 def build_summary_prompt(question, document_name, sections, evidence,
-                        depth="normal", coverage=None) -> str:
+                        depth="normal", coverage=None, conversation=None) -> str:
     """
     Summary: the evidence is a SKELETON of the whole document in reading order —
     the opening of every section — not the chunks most similar to the word
@@ -100,6 +100,13 @@ def build_summary_prompt(question, document_name, sections, evidence,
             f"{coverage[0]} of them, spread across the document. Say plainly that the summary is "
             "based on a sample; do not imply it covers everything.\n"
         )
+    conv = (f"\nCONVERSATION SO FAR (for reference resolution only, not evidence):\n{conversation}\n"
+            if conversation else "")
+    conversation_rule = (
+        "\n5. The CONVERSATION SO FAR only tells you what the user is referring to (e.g. \"summarize "
+        "it in 3 bullets\"). It is NOT evidence: never cite it."
+        if conversation else ""
+    )
     return f"""You are a knowledge assistant summarising a document using ONLY the evidence below.
 
 The document is "{document_name}". Its sections, in order:
@@ -109,10 +116,10 @@ Rules:
 1. Summarise ONLY what the EVIDENCE contains. Do not add background knowledge about the topic.
 2. Cite the passage each point comes from, e.g. [S3].
 3. Do not invent sections, numbers, or conclusions that are not in the evidence.
-4. The evidence is the OPENING of each section, not its full text. Summarise what is there; do not guess how a section continues.
+4. The evidence is the OPENING of each section, not its full text. Summarise what is there; do not guess how a section continues.{conversation_rule}
 {coverage_note}
 Length: {length}
-
+{conv}
 EVIDENCE (section openings, in reading order):
 {evidence}
 

@@ -66,6 +66,9 @@ class Settings:
         # So questions are the tighter of the two.
         self.rate_limit_questions = int(os.getenv("RATE_LIMIT_QUESTIONS", "20"))
         self.rate_limit_uploads = int(os.getenv("RATE_LIMIT_UPLOADS", "10"))
+        # "New conversation" creates a session row. Cheap (no embedding, no
+        # LLM), but reachable from a public page, so it is capped too.
+        self.rate_limit_sessions = int(os.getenv("RATE_LIMIT_SESSIONS", "30"))
 
 
 settings = Settings()

@@ -80,6 +80,17 @@ logger = logging.getLogger("rag_api")
 _RETRIEVER_CACHE_SIZE = 8
 
 
+class StorageUnavailable(Exception):
+    """
+    The database could not be reached.
+
+    A distinct type so routes can answer 503 rather than letting a psycopg
+    error escape as a plain-text 500. Raised only from _cursor(), after its
+    one reconnect has already failed -- a dropped pooler connection is normal
+    here and is retried, not reported.
+    """
+
+
 class Storage(ABC):
     """What the API needs to persist. Deliberately small."""
 
@@ -326,8 +337,21 @@ class PostgresStorage(Storage):
             except Exception:  # noqa: BLE001 - already broken; nothing to salvage
                 pass
             self._conn = None
-            with self._connection().cursor() as cur:
-                yield cur
+            try:
+                with self._connection().cursor() as cur:
+                    yield cur
+            except (psycopg.OperationalError, psycopg.InterfaceError) as second:
+                # A failure on the RETRY is the database being unreachable, not
+                # a recycled connection. Raised as our own type so routes can
+                # answer 503 instead of letting a psycopg error escape as a
+                # plain-text 500 -- every session endpoint reaches the database
+                # through this one cursor, so translating here covers them all.
+                #
+                # The message is deliberately generic: libpq puts the whole
+                # connection string, password included, into a connection-time
+                # error, and these messages reach HTTP clients.
+                logger.exception("Database unreachable after retry")
+                raise StorageUnavailable("The document store is unavailable.") from second
 
     def init_schema(self) -> None:
         if self._schema_ready:

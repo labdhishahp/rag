@@ -12,11 +12,12 @@ from ..rag_bridge import (
     LLMError,
     RAGSystem,
     compare_task,
+    public_document_metadata,
     route_task,
     serialize_answer_result,
     summarize_task,
 )
-from ..security import AUTH, QUESTION_LIMIT
+from ..security import AUTH, QUESTION_LIMIT, SESSION_LIMIT
 
 logger = logging.getLogger("rag_api")
 router = APIRouter(tags=["chat"])
@@ -78,11 +79,15 @@ def chat(payload: ChatRequest, request: Request):
     task = route_task(question)
     dims = session.metadata.get("embedding_dimension")
     try:
+        # Every task sees the conversation, so "summarize it in 3 bullets" or
+        # "compare it with simple interest" can refer back to earlier turns.
         if task.kind == "summarize":
-            result = summarize_task(session.retriever, llm, question, embedding_dimension=dims)
+            result = summarize_task(session.retriever, llm, question, embedding_dimension=dims,
+                                    conversation=session.conversation)
         elif task.kind == "compare":
             result = compare_task(session.retriever, llm, question,
-                                  task.parts[0], task.parts[1], embedding_dimension=dims)
+                                  task.parts[0], task.parts[1], embedding_dimension=dims,
+                                  conversation=session.conversation)
         else:
             result = rag.answer(question, session.conversation)
     except EmbeddingError as exc:
@@ -129,6 +134,58 @@ def _embedding_unavailable(session_id: str, exc: Exception,
             "the document again to index it with a provider that is available."
         ),
     )
+
+
+@router.get("/api/sessions/{session_id}/turns", dependencies=[AUTH])
+def get_history(session_id: str, request: Request):
+    """
+    A session's document and its stored conversation, oldest turn first.
+
+    What lets the frontend reopen a session after a reload. Read straight from
+    storage WITHOUT hydrating the retriever: showing history needs no vectors
+    and no embedding provider, so it still works when a provider is down.
+    """
+    storage = request.app.state.rag_state.storage
+    document_id = storage.touch_session(session_id)
+    metadata = storage.get_document(document_id) if document_id else None
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="Session not found or expired.")
+    conversation = storage.load_conversation(session_id)
+    return {
+        "session_id": session_id,
+        "document": public_document_metadata(metadata),
+        "turns": [
+            {
+                "role": turn.role,
+                "content": turn.content,
+                "sources": turn.sources,
+                "retrieval_query": turn.retrieval_query,
+            }
+            for turn in conversation.turns
+        ],
+    }
+
+
+@router.post("/api/sessions/{session_id}/new-conversation", dependencies=[AUTH, SESSION_LIMIT])
+def new_conversation(session_id: str, request: Request):
+    """
+    Start a fresh conversation on the same document, as a NEW session.
+
+    The current session -- and its history -- is left exactly as it is, so it
+    can still be reopened. (The reset endpoint below erases a session's turns
+    instead; the UI no longer uses it for "New conversation".) Keyed by the
+    current session id rather than a document id: only someone already holding
+    a session on this document can branch from it.
+    """
+    storage = request.app.state.rag_state.storage
+    document_id = storage.touch_session(session_id)
+    metadata = storage.get_document(document_id) if document_id else None
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="Session not found or expired.")
+    return {
+        "session_id": storage.create_session(document_id),
+        "document": public_document_metadata(metadata),
+    }
 
 
 @router.post("/api/sessions/{session_id}/reset", dependencies=[AUTH])

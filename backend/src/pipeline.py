@@ -177,15 +177,18 @@ def index_document_from_upload(
     except ValueError as exc:
         raise DocumentProcessingError(str(exc)) from exc
 
-    # One line per chunk, not the full text, so the output stays readable.
+    # Structure only -- never the text. This runs on every upload in
+    # production, and stdout is the deployment's log: a 60-character preview
+    # per chunk put uploaded resumes into the platform logs. The filename is
+    # left out for the same reason (it often names a person); the document id
+    # identifies the upload.
     print("\n=== CHUNKING ===")
-    print(f"document={filename} id={document_id}")
+    print(f"document id={document_id}")
     print(f"pages={len(pages)} chunks={len(chunks)} "
           f"size={chunk_size} overlap={chunk_overlap}")
     for chunk in chunks:
-        preview = chunk["text"][:60].replace("\n", " ")
         print(f"  chunk {chunk['chunk_id']:>3} | {chunk['page_label']} "
-              f"{chunk['page_number']:>2} | {len(chunk['text']):>4} chars | {preview}...")
+              f"{chunk['page_number']:>2} | {len(chunk['text']):>4} chars")
 
     # ---------------------------------------------------------
     # STEP 3: GENERATE EMBEDDINGS

@@ -72,6 +72,10 @@ _DETAILED_CUES = (
     r"\bstep[- ]by[- ]step\b", r"\belaborate\b", r"\bexplain\b.*\b(how|why)\b",
     r"\bwalk me through\b", r"\bin depth\b", r"\beverything (about|on)\b",
     r"\bfull explanation\b", r"\bexplain (it|this|that)\b.*\b(more|further|fully)\b",
+    # Asking for MORE detail than was given: "in more detail", "more details",
+    # "go deeper", "explain further". ("the details of X" stays normal depth.)
+    r"\bin (more|greater|further|full) detail\b", r"\bmore details?\b",
+    r"\b(go|dig) deeper\b", r"\bexplain further\b",
 )
 _EXPLAIN_CUES = (
     r"\bexplain\b", r"\bhow does\b", r"\bhow do\b", r"\bwhy\b", r"\bdescribe\b",
@@ -163,6 +167,31 @@ def resolve_subject(query: str, subject: str | None) -> str:
     return f"{query} ({subject})"
 
 
+# A message made ONLY of request words names no topic: "explain in detail",
+# "more details please", "go deeper", "continue". It cannot stand alone, so it
+# leans on the conversation. Any content word ("explain compound interest in
+# detail") makes it a standalone question again. The referent cues above miss
+# these because they contain no pronoun: "explain in detail" used to be
+# searched as the literal words "explain in detail".
+_REQUEST_WORDS = frozenset(
+    "explain explaining explanation elaborate expand describe detail details detailed more further "
+    "deeper depth continue".split()
+)
+_FILLER_WORDS = frozenset(
+    "in on a an the please pls can could would you me bit little lot go give tell provide with some "
+    "about again fully thoroughly step by keep going now and ok okay thanks i want need".split()
+)
+
+
+def _is_bare_request(low: str) -> bool:
+    words = re.findall(r"[a-z']+", low)
+    return (
+        bool(words)
+        and any(w in _REQUEST_WORDS for w in words)
+        and all(w in _REQUEST_WORDS or w in _FILLER_WORDS for w in words)
+    )
+
+
 def _any(patterns, text: str) -> list[str]:
     return [p for p in patterns if re.search(p, text, flags=re.IGNORECASE)]
 
@@ -193,6 +222,9 @@ def understand(question: str) -> QueryUnderstanding:
     # contain "it".
     word_count = len(low.split())
     needs_context = bool(referent_hits) and (word_count <= 12 or len(referent_hits) >= 2)
+    if _is_bare_request(low):
+        needs_context = True
+        referent_hits = referent_hits + ["bare request (no topic of its own)"]
 
     cues = brief_hits + detailed_hits + explain_hits + example_hits + referent_hits
     return QueryUnderstanding(

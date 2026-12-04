@@ -13,6 +13,8 @@ is only HOW the evidence is chosen — one search, a walk, or two searches.
 
 from __future__ import annotations
 
+import re
+
 from config import SIMILARITY_HARD_FLOOR, SIMILARITY_SOFT_FLOOR
 from context_builder import (
     ContextResult,
@@ -24,6 +26,7 @@ from context_builder import (
 from prompt_builder import REFUSAL_TEXT, build_compare_prompt, build_summary_prompt
 from query_understanding import understand
 from rag import build_result, check_citations
+from task_router import is_referent
 
 # --------------------------------------------------------------------------
 # Summarize
@@ -82,7 +85,7 @@ def _trim(text: str, limit: int) -> str:
 
 
 def summarize(retriever, llm, question: str, *, embedding_dimension=None,
-              debug: bool = False) -> dict:
+              debug: bool = False, conversation=None) -> dict:
     """
     Summarise the session's document by WALKING it, not searching it.
 
@@ -203,7 +206,8 @@ def summarize(retriever, llm, question: str, *, embedding_dimension=None,
 
     answer = llm.generate(
         build_summary_prompt(question, document_name, outline, context.formatted,
-                             depth=understanding.depth, coverage=coverage)
+                             depth=understanding.depth, coverage=coverage,
+                             conversation=_conversation_text(conversation))
     )
     answer, cited = check_citations(answer, labels_for(passages))
 
@@ -224,8 +228,41 @@ COMPARE_TOP_K = 3
 COMPARE_SIDE_BUDGET_CHARS = 3000
 
 
+def _conversation_text(conversation) -> str | None:
+    """The recent turns as prompt text, or None when there are none."""
+    if conversation is None or conversation.is_empty:
+        return None
+    return conversation.format_for_prompt()
+
+
+def _resolve_side(subject: str, conversation) -> tuple[str, str]:
+    """
+    (what to search for, how to name the side) for one comparison subject.
+
+    "it" / "that" / "the former" point back at the previous question, so that
+    question is what gets embedded -- the pronoun itself would match nothing.
+    Without a conversation there is nothing to point at: the subject stays as
+    written and, finding no evidence, is reported as a missing side.
+    """
+    if not is_referent(subject) or conversation is None or conversation.is_empty:
+        return subject, subject
+    previous = conversation.last_user_question()
+    if not previous:
+        return subject, subject
+    # Name the side by the previous question's TOPIC ("What is compound
+    # interest?" -> "compound interest"); the full question is what is searched.
+    topic = _QUESTION_FRAME.sub("", previous).strip(" ?.!") or previous
+    return previous, topic
+
+
+_QUESTION_FRAME = re.compile(
+    r"^\s*(what|who|which|how|why|when|where)\s+(is|are|was|were|does|do|did)\s+(the\s+|an?\s+)?",
+    re.IGNORECASE,
+)
+
+
 def compare(retriever, llm, question: str, subject_a: str, subject_b: str, *,
-            embedding_dimension=None, debug: bool = False) -> dict:
+            embedding_dimension=None, debug: bool = False, conversation=None) -> dict:
     """
     Compare two subjects found in one document.
 
@@ -243,9 +280,12 @@ def compare(retriever, llm, question: str, subject_a: str, subject_b: str, *,
     soft_floor = getattr(provider, "soft_floor", SIMILARITY_SOFT_FLOOR)
     understanding = understand(question)
 
+    (search_a, subject_a), (search_b, subject_b) = (
+        _resolve_side(subject_a, conversation), _resolve_side(subject_b, conversation))
+
     sides = []
-    for label, subject in (("A", subject_a), ("B", subject_b)):
-        hits = retriever.retrieve(subject, top_k=COMPARE_TOP_K)
+    for label, subject, search in (("A", subject_a, search_a), ("B", subject_b, search_b)):
+        hits = retriever.retrieve(search, top_k=COMPARE_TOP_K)
         context = build_context(
             hits, retriever.vector_store,
             neighbour_window=1,
@@ -293,6 +333,7 @@ def compare(retriever, llm, question: str, subject_a: str, subject_b: str, *,
         build_compare_prompt(
             question, subject_a, subject_b, "\n\n".join(blocks),
             missing=missing, depth=understanding.depth,
+            conversation=_conversation_text(conversation),
         )
     )
     answer, cited = check_citations(answer, valid_labels)

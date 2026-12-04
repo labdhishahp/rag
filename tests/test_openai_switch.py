@@ -292,3 +292,192 @@ def test_resolve_subject_is_narrow():
 def test_openai_floors_unchanged():
     from config import FLOORS_BY_PROVIDER
     assert FLOORS_BY_PROVIDER["openai"] == (0.30, 0.45)
+
+
+# ---------------------------------------------------------------- sessions, history, follow-ups
+FORMULA_PDF = os.path.join(REPO, "data", "formula_sample.pdf")
+
+
+def _upload(client, name, data, mime):
+    r = client.post("/api/documents", files={"file": (name, data, mime)})
+    assert r.status_code == 200, r.text
+    return r.json()["session_id"]
+
+
+def _formula_session(client):
+    with open(FORMULA_PDF, "rb") as f:
+        return _upload(client, "formula_sample.pdf", f.read(), "application/pdf")
+
+
+def test_history_endpoint_returns_document_and_turns_in_order(client):
+    sid = _upload(client, "policy.txt", POLICY, "text/plain")
+    ask(client, sid, "How much does express shipping cost?")
+    ask(client, sid, "How long does it take?")
+    r = client.get(f"/api/sessions/{sid}/turns")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["session_id"] == sid and body["document"]["filename"] == "policy.txt"
+    assert "chunks" not in body["document"] and "embeddings" not in body["document"]
+    assert [t["role"] for t in body["turns"]] == ["user", "assistant", "user", "assistant"]
+    assert body["turns"][0]["content"] == "How much does express shipping cost?"
+    assert "$25" in body["turns"][1]["content"]
+    assert body["turns"][3]["sources"], "assistant turns keep their sources"
+
+
+def test_history_unknown_session_is_404(client):
+    assert client.get("/api/sessions/does-not-exist/turns").status_code == 404
+
+
+def test_previous_session_survives_a_new_upload(client):
+    first = _upload(client, "policy.txt", POLICY, "text/plain")
+    ask(client, first, "How much does express shipping cost?")
+    _upload(client, "fictional_resume.pdf", resume_pdf_bytes(), "application/pdf")   # a second document
+    history = client.get(f"/api/sessions/{first}/turns").json()
+    assert len(history["turns"]) == 2
+    s, a = ask(client, first, "And how long does standard shipping take?")       # still usable
+    assert s == 200 and not a["refused"]
+
+
+def test_frontend_no_longer_deletes_the_previous_session_on_upload():
+    import re
+    src = open(os.path.join(REPO, "frontend", "components", "KnowledgeAssistant.tsx")).read()
+    handle_indexed = re.search(r"function handleIndexed\(.*?\n  }\n", src, re.S).group(0)
+    assert "deleteSession" not in handle_indexed
+
+
+def test_bare_explain_in_detail_is_a_follow_up(client):
+    sid = _formula_session(client)
+    ask(client, sid, "What is the present value formula?")
+    s, a = ask(client, sid, "explain in detail")
+    assert s == 200 and a["was_follow_up"] and a["depth"] == "detailed"
+    assert "present value formula" in a["retrieval_query"].lower()
+    assert not a["refused"] and "PV" in a["answer"], a["answer"][:200]
+
+
+def test_compare_resolves_a_pronoun_from_the_previous_question(client):
+    sid = _formula_session(client)
+    ask(client, sid, "What is compound interest?")
+    s, a = ask(client, sid, "compare it with simple interest")
+    assert s == 200 and a["task"] == "compare" and not a["refused"], a["answer"][:200]
+    # Both sides found evidence: the answer cites A-labels (compound interest,
+    # resolved from "it") and B-labels (simple interest).
+    assert "[A" in a["answer"] and "[B" in a["answer"], a["answer"][:300]
+
+
+def test_summarize_and_compare_prompts_carry_the_conversation():
+    from conversation import Conversation
+    from tasks import compare, summarize
+    from api.rag_bridge import index_document_from_upload
+    with open(FORMULA_PDF, "rb") as f:
+        retriever, _ = index_document_from_upload(f.read(), "formula_sample.pdf",
+                                                  embedding_model=embeddings.create_provider("openai"))
+
+    class Spy:
+        model = active_model = "spy"
+        prompts: list = []
+        def generate(self, prompt):
+            self.prompts.append(prompt)
+            return "ok [S1]"
+
+    conv = Conversation()
+    conv.add_user("What is compound interest?")
+    conv.add_assistant("Interest on principal plus accumulated interest [S1].")
+    spy = Spy()
+    summarize(retriever, spy, "summarize it in 3 bullets", conversation=conv)
+    summarize(retriever, spy, "summarize the document")
+    compare(retriever, spy, "compare it with simple interest", "it", "simple interest", conversation=conv)
+    with_conv, without_conv, compare_prompt = spy.prompts
+    assert "CONVERSATION SO FAR" in with_conv and "What is compound interest?" in with_conv
+    assert "CONVERSATION SO FAR" not in without_conv
+    assert "CONVERSATION SO FAR" in compare_prompt
+    # "it" was searched as the previous question and is named by its topic.
+    assert "**compound interest**" in compare_prompt
+
+
+@pytest.mark.parametrize("q,expected", [
+    ("explain in detail", True), ("Explain in more detail please", True), ("more details", True),
+    ("go deeper", True), ("continue", True),
+    ("explain compound interest in detail", False), ("What are the details of the refund policy?", False),
+    ("What is compound interest?", False),
+])
+def test_bare_requests_need_context(q, expected):
+    from query_understanding import understand
+    assert understand(q).needs_context is expected
+
+
+@pytest.mark.parametrize("q,parts", [
+    ("compare it with simple interest", ["it", "simple interest"]),
+    ("how does that differ from the 2023 figure?", ["that", "2023 figure"]),
+    ("compare the latter with simple interest", ["latter", "simple interest"]),
+    ("compare simple and compound interest", ["simple interest", "compound interest"]),   # unchanged
+])
+def test_compare_routing_keeps_pronoun_subjects(q, parts):
+    from task_router import route
+    t = route(q)
+    assert t.kind == "compare" and t.parts == parts
+
+
+def test_upload_logs_contain_no_document_text(capsys):
+    from api.rag_bridge import index_document_from_upload
+    index_document_from_upload(POLICY, "Jane_Doe_policy.txt", embedding_model=embeddings.create_provider("openai"))
+    out = capsys.readouterr().out
+    assert "=== CHUNKING ===" in out                      # structure is still logged
+    for leaked in ("Express shipping", "Standard shipping", "Returns are accepted", "Jane_Doe"):
+        assert leaked not in out, leaked
+
+
+# ---------------------------------------------------------------- new conversation / forget
+def _function_source(src, name):
+    import re
+    return re.search(rf"(async )?function {name}\(.*?\n  }}\n", src, re.S).group(0)
+
+
+def test_new_conversation_creates_a_fresh_session_and_keeps_the_old_one(client):
+    old = _upload(client, "policy.txt", POLICY, "text/plain")
+    ask(client, old, "How much does express shipping cost?")
+    r = client.post(f"/api/sessions/{old}/new-conversation")
+    assert r.status_code == 200
+    new = r.json()["session_id"]
+    assert new != old and r.json()["document"]["filename"] == "policy.txt"
+    assert "chunks" not in r.json()["document"] and "embeddings" not in r.json()["document"]
+
+    # The old conversation is untouched and still reopenable / answerable.
+    assert len(client.get(f"/api/sessions/{old}/turns").json()["turns"]) == 2
+    # The new one starts empty, on the same document, and answers.
+    assert client.get(f"/api/sessions/{new}/turns").json()["turns"] == []
+    s, a = ask(client, new, "How long does standard shipping take?")
+    assert s == 200 and not a["refused"] and not a["was_follow_up"]
+    # Asking in the new session does not add to the old one.
+    assert len(client.get(f"/api/sessions/{old}/turns").json()["turns"]) == 2
+    assert len(client.get(f"/api/sessions/{new}/turns").json()["turns"]) == 2
+
+
+def test_new_conversation_unknown_session_is_404(client):
+    assert client.post("/api/sessions/does-not-exist/new-conversation").status_code == 404
+
+
+def test_new_conversation_is_rate_limited(client, monkeypatch):
+    from api.config import settings
+    sid = _upload(client, "policy.txt", POLICY, "text/plain")
+    monkeypatch.setattr(settings, "rate_limit_sessions", 2)
+    monkeypatch.setattr(settings, "rate_limit_window_seconds", 3600)
+    headers = {"x-client-id": "rate-limit-test-client"}
+    codes = [client.post(f"/api/sessions/{sid}/new-conversation", headers=headers).status_code for _ in range(3)]
+    assert codes == [200, 200, 429]
+
+
+def test_frontend_new_conversation_does_not_erase_history():
+    src = open(os.path.join(REPO, "frontend", "components", "KnowledgeAssistant.tsx")).read()
+    body = _function_source(src, "handleNewConversation")
+    assert "startNewConversation" in body and "resetConversation" not in body
+    assert "resetConversation" not in src          # no remaining caller of the erase endpoint
+
+
+def test_frontend_forget_is_local_only_and_confirmed():
+    src = open(os.path.join(REPO, "frontend", "components", "KnowledgeAssistant.tsx")).read()
+    body = _function_source(src, "handleForgetSessions")
+    assert "window.confirm" in body
+    for server_call in ("deleteSession", "resetConversation", "startNewConversation",
+                        "getSessionHistory", "askQuestion", "fetch(", "request("):
+        assert server_call not in body, server_call
+    assert "RECENT_SESSIONS_KEY" in body and "ACTIVE_SESSION_KEY" in body

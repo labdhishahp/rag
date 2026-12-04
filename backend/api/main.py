@@ -15,12 +15,14 @@ import os
 import re
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .config import settings
 from .rag_bridge import AppState
 from .routers import chat, documents, health
+from .storage import StorageUnavailable
 
 class _RedactingFormatter(logging.Formatter):
     """
@@ -109,6 +111,18 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Every session endpoint reaches the database, and an unreachable one used
+    # to escape as Starlette's plain-text "Internal Server Error" -- not JSON,
+    # so the frontend fell back to showing that raw string. One handler covers
+    # all of them, because storage raises a single type for this (storage.py).
+    @app.exception_handler(StorageUnavailable)
+    async def _storage_unavailable(request: Request, exc: StorageUnavailable):
+        logger.warning("Storage unavailable for %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "The document store is unavailable."},
+        )
 
     app.include_router(health.router)
     app.include_router(documents.router)

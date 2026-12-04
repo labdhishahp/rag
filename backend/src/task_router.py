@@ -60,6 +60,21 @@ _COMPARE_PATTERNS = (
 _MAX_SUBJECT_CHARS = 80
 _MIN_SUBJECT_CHARS = 2
 
+# A comparison subject that only points back at the conversation: "compare IT
+# with simple interest", "how does THAT differ from ...". It is resolved against
+# the previous question in tasks.compare(), never treated as a noun phrase --
+# shared-head restoration used to turn "it" into "it interest".
+_REFERENT_SUBJECT = re.compile(
+    r"^(it|this|that|these|those|they|them|this one|that one"
+    r"|(the )?(former|latter|previous one|first one|second one|same))$",
+    re.IGNORECASE,
+)
+
+
+def is_referent(subject: str) -> bool:
+    """True when a comparison subject refers back to the conversation."""
+    return bool(_REFERENT_SUBJECT.match(subject.strip()))
+
 
 @dataclass
 class Task:
@@ -130,9 +145,12 @@ def route(message: str) -> Task:
             continue
         if not (_MIN_SUBJECT_CHARS <= len(b) <= _MAX_SUBJECT_CHARS):
             continue
+        reasons = [f"compare cue: {pattern.pattern[:28]}…"]
+        if is_referent(a) or is_referent(b):
+            reasons.append("subject refers to the conversation")
+            return Task("compare", msg, parts=[a, b], reasons=reasons)
         raw_a = a
         a, b = _resolve_shared_head(a, b)
-        reasons = [f"compare cue: {pattern.pattern[:28]}…"]
         if a != raw_a:
             reasons.append(f"restored elided head: {raw_a!r} -> {a!r}")
         return Task("compare", msg, parts=[a, b], reasons=reasons)

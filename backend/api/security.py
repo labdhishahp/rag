@@ -78,6 +78,10 @@ async def limit_uploads(request: Request) -> None:
     await _enforce(request, "upload", settings.rate_limit_uploads)
 
 
+async def limit_sessions(request: Request) -> None:
+    await _enforce(request, "session", settings.rate_limit_sessions)
+
+
 async def limit_questions(request: Request) -> None:
     await _enforce(request, "question", settings.rate_limit_questions)
 
@@ -110,3 +114,4 @@ async def _enforce(request: Request, kind: str, limit: int) -> None:
 AUTH = Depends(require_api_key)
 UPLOAD_LIMIT = Depends(limit_uploads)
 QUESTION_LIMIT = Depends(limit_questions)
+SESSION_LIMIT = Depends(limit_sessions)
