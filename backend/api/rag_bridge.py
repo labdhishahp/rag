@@ -244,6 +244,7 @@ def serialize_answer_result(result: dict) -> dict:
             "task": result["task"],
             "retrieval_query": result["retrieval_query"],
             "was_follow_up": result["was_follow_up"],
+            "corrected_query": result.get("corrected_query"),
             "answer": result["answer"],
             "depth": result["depth"],
             "wants_example": result["understanding"].wants_example,

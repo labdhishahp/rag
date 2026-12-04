@@ -38,6 +38,7 @@ from llm import LLMClient
 from prompt_builder import REFUSAL_TEXT, build_rag_prompt
 from query_understanding import resolve_subject, retrieval_config_for, understand
 from retriever import Retriever
+from spelling import correct_query, document_vocabulary
 
 # Exposed as a name for callers; the value itself lives in config.py.
 DEFAULT_SIMILARITY_THRESHOLD = SIMILARITY_SOFT_FLOOR
@@ -156,6 +157,25 @@ class RAGSystem:
             raw_hits = self.retriever.retrieve(resolve_subject(question, self.document_title), top_k=top_k)
             chunks = _merge_hits(chunks, raw_hits, keep_secondary=2)
         best_similarity = chunks[0]["similarity"] if chunks else 0.0
+
+        # Step 1b: Typo tolerance. Only when the search found NOTHING usable:
+        # correct misspelled words towards words the document actually uses and
+        # search once more. The floor is unchanged -- the corrected search must
+        # clear it on its own -- and the model still answers the original
+        # wording. See spelling.py for why this cannot rescue an off-topic one.
+        corrected_query = None
+        if best_similarity < self.hard_floor:
+            corrected = correct_query(retrieval_query, self._vocabulary())
+            if corrected:
+                retry = self.retriever.retrieve(corrected, top_k=top_k)
+                # Kept only if it clears the floor: a "correction" that still
+                # finds nothing (or turned a real word into a different one) is
+                # discarded, so the original query is what gets reported.
+                if retry and retry[0]["similarity"] >= self.hard_floor:
+                    chunks, retrieval_query, corrected_query = retry, corrected, corrected
+                    best_similarity = retry[0]["similarity"]
+                    if self.debug:
+                        print(f"\n=== SPELLING-CORRECTED QUERY === {corrected}")
         low_confidence = best_similarity < self.similarity_threshold
 
         # Step 2: Expand to same-section neighbours, merge, enforce the budget.
@@ -177,6 +197,7 @@ class RAGSystem:
                 question, understanding, REFUSAL_TEXT, chunks, context,
                 best_similarity, low_confidence, llm_called=False, cited=[],
                 retrieval_query=retrieval_query, was_follow_up=follow_up,
+                corrected_query=corrected_query,
             )
 
         # Step 4: Generate from the assembled evidence (+ conversation for reference resolution).
@@ -196,6 +217,7 @@ class RAGSystem:
             question, understanding, answer, chunks, context,
             best_similarity, low_confidence, llm_called=True, cited=cited,
             retrieval_query=retrieval_query, was_follow_up=follow_up,
+            corrected_query=corrected_query,
         )
         if self.debug:
             print("\n=== SOURCES ===")
@@ -216,16 +238,29 @@ class RAGSystem:
             retrieval_query=result["retrieval_query"],
         )
 
+    def _vocabulary(self):
+        """
+        The document's words, for typo correction. Built once per vector store
+        and kept on it, so a warm instance's cached retriever reuses it.
+        """
+        store = self.retriever.vector_store
+        vocabulary = getattr(store, "_vocabulary", None)
+        if vocabulary is None:
+            texts = [chunk.get("text", "") for chunk in store.chunks]
+            vocabulary = document_vocabulary(texts + [self.document_title or ""])
+            store._vocabulary = vocabulary
+        return vocabulary
+
     def _result(self, question, understanding, answer, chunks, context,
                 best_similarity, low_confidence, llm_called, cited,
-                retrieval_query=None, was_follow_up=None) -> dict:
+                retrieval_query=None, was_follow_up=None, corrected_query=None) -> dict:
         return build_result(
             question=question, understanding=understanding, answer=answer,
             context=context, llm=self.llm, chunks=chunks,
             best_similarity=best_similarity, low_confidence=low_confidence,
             llm_called=llm_called, cited=cited, retrieval_query=retrieval_query,
             embedding_dimension=self.embedding_dimension, task="answer",
-            was_follow_up=was_follow_up,
+            was_follow_up=was_follow_up, corrected_query=corrected_query,
         )
 
 
@@ -245,6 +280,7 @@ def build_result(
     retrieval_query=None,
     embedding_dimension=None,
     was_follow_up: bool | None = None,
+    corrected_query: str | None = None,
 ) -> dict:
     """
     The one result shape every task kind returns.
@@ -269,6 +305,8 @@ def build_result(
         # subject, which is not a follow-up.
         "was_follow_up": (was_follow_up if was_follow_up is not None
                           else (retrieval_query or question) != question),
+        # Set only when a typo-corrected search replaced the original one.
+        "corrected_query": corrected_query,
         "answer": answer,
         "depth": understanding.depth,
         "understanding": understanding,
